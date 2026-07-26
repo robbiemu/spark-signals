@@ -1,7 +1,12 @@
 [Unit]
 Description=Spark Signals host telemetry agent
-After=network-online.target
-Wants=network-online.target
+Documentation=file:///etc/spark-signals
+# Order the agent after the broker and pull it in on start, but keep this a soft
+# Wants/After rather than Requires= so a deliberate broker restart does not
+# force a client outage. NATS application-level reconnect carries the agent
+# through short broker restarts. See docs/operations.md.
+After=network-online.target spark-signals-nats.service
+Wants=network-online.target spark-signals-nats.service
 
 [Service]
 Type=simple

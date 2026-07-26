@@ -3,7 +3,16 @@
 The deployed single-host profile uses generated username/password credentials
 and binds NATS to loopback. The agent may publish only
 `spark.v1.example.spark-node-01.>` and cannot subscribe. The bridge may subscribe to
-`spark.v1.>` and cannot publish. See `deploy/nats/nats-server.conf`.
+`spark.v1.>` and cannot publish. The production broker is the installed
+`spark-signals-nats.service`. Its launcher
+(`/usr/local/lib/spark-signals/nats-run.sh`) reads the secrets from
+`/etc/spark-signals/nats.env`, renders a concrete configuration with those
+secrets substituted into a root-only ephemeral file under `/run`, and mounts
+that rendered file read-only. The checked-in ACL configuration
+(`deploy/nats/nats-server.conf`, installed to `/etc/spark-signals/nats-server.conf`)
+uses explicit `allow`/`deny` permission maps so the agent is genuinely
+publish-only and the bridge genuinely subscribe-only. See
+[operations](operations.md) for the installed layout.
 
 Both binaries also accept a NATS `.creds` file through `NATS_CREDENTIALS` or
 `--nats-credentials`. A credentials file combines a user JWT with its private
@@ -33,9 +42,11 @@ distribute only each node's credential file. The server resolver configuration
 and account JWT deployment should be tested in a staging security domain before
 replacing the loopback profile.
 
-For the Dockerized username/password profile, set
-`SPARK_AGENT_PUBLISH_SUBJECT` in ignored `deploy/runtime/nats.env` to the exact
+For the production username/password profile, `SPARK_AGENT_PUBLISH_SUBJECT`
+is set in `/etc/spark-signals/nats.env` (root-owned, mode `0600`) to the exact
 site/node prefix the agent is allowed to publish, including the terminal `>`.
+It is created by `install-system.sh --initialize-credentials`. The development
+Compose profile keeps its own ephemeral copy in `deploy/nats/nats.env.dev`.
 
 Client TLS is independent of the identity mechanism. `NATS_CA` or `--nats-ca`
 adds a private CA and requires TLS. A remotely reachable broker should require

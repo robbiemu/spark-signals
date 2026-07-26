@@ -9,7 +9,8 @@ and exports OTLP over HTTP/protobuf to the credential's approved base endpoint.
 It exports metrics and logs; Maple's onboarding trace is an identity-controller
 verification and does not imply that Spark Signals emits traces.
 
-The ignored `deploy/runtime/bridge.env` supplies the deployment-specific
+The installed `/etc/spark-signals/bridge.env` (root:spark-signals-bridge,
+mode `0640`) supplies the deployment-specific
 contract without exposing its path or namespace in the public repository:
 
 ```dotenv
