@@ -423,6 +423,41 @@ if [ "$(id -u)" -eq 0 ] && [ "${SPARK_SIGNALS_INTEGRATION:-0}" = 1 ]; then
   else
     pass "partial-state refusal occurs before PROGRAM installation"
   fi
+
+  # Three files are not enough: a legacy broker file can omit the publish ACL
+  # key. Semantic preflight must reject it before changing PROGRAM targets.
+  rm -rf "$bin" "$lib" "$unit_root" "$state"
+  printf 'SPARK_AGENT_PASSWORD=a\nSPARK_BRIDGE_PASSWORD=b\n' >"$cfg/nats.env"
+  chmod 600 "$cfg/nats.env"; chown root:root "$cfg/nats.env"
+  printf 'NATS_URL=nats://127.0.0.1:4222\nNATS_USER=spark-agent\nNATS_PASSWORD=a\n' >"$cfg/agent.env"
+  chmod 640 "$cfg/agent.env"; chown root:root "$cfg/agent.env"
+  printf 'NATS_URL=nats://127.0.0.1:4222\nNATS_USER=spark-bridge\nNATS_PASSWORD=b\n' >"$cfg/bridge.env"
+  chmod 640 "$cfg/bridge.env"; chown root:root "$cfg/bridge.env"
+  if run_isolated_install "$fakerepo" --replace --config-root "$cfg" --lib-root "$lib" \
+       --unit-root "$unit_root" --bin-root "$bin" --state-root "$state" \
+       --no-system-users --no-daemon-reload >"$root/missing-key.log" 2>&1; then
+    fail "installer accepted complete files with a missing publish subject"
+  else
+    pass "installer refuses semantically incomplete credential files"
+  fi
+  if [ -e "$bin/spark-agent" ] || [ -e "$lib/nats-run.sh" ]; then
+    fail "installer changed PROGRAM targets before rejecting missing credential keys"
+  else
+    pass "missing-key refusal occurs before PROGRAM installation"
+  fi
+
+  # Explicit identity and ACL must agree.
+  printf 'SPARK_AGENT_PASSWORD=a\nSPARK_BRIDGE_PASSWORD=b\nSPARK_AGENT_PUBLISH_SUBJECT=spark.v1.wrong.node.>\n' >"$cfg/nats.env"
+  printf 'NATS_URL=nats://127.0.0.1:4222\nNATS_USER=spark-agent\nNATS_PASSWORD=a\nSPARK_SITE=home\nSPARK_NODE=node1\n' >"$cfg/agent.env"
+  chmod 600 "$cfg/nats.env"; chown root:root "$cfg/nats.env"
+  chmod 640 "$cfg/agent.env"; chown root:root "$cfg/agent.env"
+  if run_isolated_install "$fakerepo" --replace --config-root "$cfg" --lib-root "$lib" \
+       --unit-root "$unit_root" --bin-root "$bin" --state-root "$state" \
+       --no-system-users --no-daemon-reload >"$root/identity-mismatch.log" 2>&1; then
+    fail "installer accepted an agent identity / publish ACL mismatch"
+  else
+    pass "installer refuses agent identity / publish ACL mismatch"
+  fi
   rm -rf -- "$root"
 else
   skip "unsafe-state refusal (needs root + SPARK_SIGNALS_INTEGRATION=1)"

@@ -115,6 +115,28 @@ permissions explicitly, writes atomically, never prints values, and refuses to
 overwrite an existing complete set. `SPARK_AGENT_PUBLISH_SUBJECT` is
 deployment-specific (it encodes this host's site/node) and is not a secret.
 
+### Agent identity and broker ACL invariant
+
+Make the production identity explicit in `agent.env`:
+
+```text
+SPARK_SITE=<site>
+SPARK_NODE=<node>
+```
+
+The broker file must contain exactly the matching prefix:
+
+```text
+SPARK_AGENT_PUBLISH_SUBJECT=spark.v1.<site>.<node>.>
+```
+
+Do not derive migration values from new installer defaults while an older agent
+is still running. A running process retains its original environment even after
+the unit file is replaced. Inspect the live process or an observed subject, and
+then persist that verified identity. The installer refuses an explicit
+identity/ACL mismatch and refuses a complete three-file set with missing or
+inconsistent required keys before changing program artifacts.
+
 ## Enabling and starting the broker
 
 ```bash
@@ -135,6 +157,32 @@ systemctl status spark-agent.service
 systemctl status spark-otel-bridge.service
 journalctl -u spark-signals-nats.service -n 100 --no-pager
 ```
+
+If the broker hits its systemd start limit, inspect the fixed-purpose launcher
+message first:
+
+```bash
+journalctl -u spark-signals-nats.service --since '-10 minutes' --no-pager -o cat \
+  | grep 'nats-run: ERROR'
+```
+
+Correct the reported operator state, then perform one reviewed retry:
+
+```bash
+sudo systemctl reset-failed spark-signals-nats.service
+sudo systemctl start spark-signals-nats.service
+```
+
+After start, verify both transport and authorization:
+
+```bash
+ss -lnt | grep '127.0.0.1:4222'
+journalctl -u spark-signals-nats.service --since '-1 minute' --no-pager \
+  | grep 'Publish Violation'
+```
+
+The second command should print nothing. A running broker with publish
+violations has an identity/ACL mismatch and is not a successful cutover.
 
 ## Credential rotation
 

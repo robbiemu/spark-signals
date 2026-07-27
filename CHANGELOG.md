@@ -102,6 +102,12 @@ existing credentials or paths to upgrade.
   mis-moded operator secret file now fails the install rather than warning.
   Partial credential state is rejected during preflight, before any program,
   helper, or unit is installed.
+- **Installer validates credential semantics before installation.** A legacy
+  three-file set that omits the agent publish subject, mismatched broker/client
+  passwords, invalid usernames, or an explicit agent identity that disagrees
+  with the broker ACL is rejected before program artifacts change. Migration
+  guidance now derives identity from the live agent instead of assuming new
+  defaults and documents systemd start-limit recovery.
 - **Test isolation.** The installer gained `--bin-root`, `--state-root`, and
   `--no-system-users` options so integration tests redirect every destination
   and never touch `/usr/local/bin`, `/var/lib`, or host accounts; guarded test

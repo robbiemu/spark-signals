@@ -91,6 +91,34 @@ printing it. This does not rotate anything yet: it makes the new systemd broker
 and the already-installed clients read one complete, matching operator state
 during cutover.
 
+First determine the **live agent identity**. Do not infer it from installer
+defaults or the new unit: a still-running pre-migration process retains the
+environment with which it was originally started. Inspect only the allowlisted,
+non-secret identity keys in that process:
+
+```bash
+AGENT_PID=$(systemctl show spark-agent.service --property MainPID --value)
+sudo sh -c 'tr "\0" "\n" < "/proc/'"$AGENT_PID"'/environ"' \
+  | grep -E '^(SPARK_SITE|SPARK_NODE)='
+```
+
+If either value is absent, confirm the effective identity from the legacy unit,
+the agent command line, or an observed NATS subject before proceeding. For the
+documented `spark-885a` deployment, the verified identity is:
+
+```bash
+SITE=home
+NODE=spark-885a
+```
+
+Treat those variables as deployment input, not universal defaults. Validate
+them before modifying operator state:
+
+```bash
+[[ "$SITE" =~ ^[A-Za-z0-9_-]+$ ]]
+[[ "$NODE" =~ ^[A-Za-z0-9_-]+$ ]]
+```
+
 ```bash
 sudo install -m 0600 ~/projects/spark-signals/deploy/runtime/nats.env \
   /etc/spark-signals/nats.env
@@ -100,6 +128,36 @@ sudo chown root:spark-signals-agent /etc/spark-signals/agent.env
 sudo chmod 0640 /etc/spark-signals/agent.env
 sudo chown root:spark-signals-bridge /etc/spark-signals/bridge.env
 sudo chmod 0640 /etc/spark-signals/bridge.env
+```
+
+Legacy `nats.env` may contain both passwords but no
+`SPARK_AGENT_PUBLISH_SUBJECT`. Check counts without printing values:
+
+```bash
+sudo grep -c '^SPARK_AGENT_PUBLISH_SUBJECT=' /etc/spark-signals/nats.env
+sudo grep -c '^SPARK_SITE=' /etc/spark-signals/agent.env
+sudo grep -c '^SPARK_NODE=' /etc/spark-signals/agent.env
+```
+
+Each result must be either `0` (legacy key absent) or `1` (already explicit);
+stop on duplicates. For absent keys, append only the non-secret identity:
+
+```bash
+printf 'SPARK_AGENT_PUBLISH_SUBJECT=spark.v1.%s.%s.>\n' "$SITE" "$NODE" \
+  | sudo tee -a /etc/spark-signals/nats.env >/dev/null
+printf 'SPARK_SITE=%s\nSPARK_NODE=%s\n' "$SITE" "$NODE" \
+  | sudo tee -a /etc/spark-signals/agent.env >/dev/null
+sudo chown root:root /etc/spark-signals/nats.env
+sudo chmod 0600 /etc/spark-signals/nats.env
+sudo chown root:spark-signals-agent /etc/spark-signals/agent.env
+sudo chmod 0640 /etc/spark-signals/agent.env
+```
+
+If a key already exists, verify it matches instead of appending or silently
+overwriting it. The required invariant is:
+
+```text
+SPARK_AGENT_PUBLISH_SUBJECT = spark.v1.${SPARK_SITE}.${SPARK_NODE}.>
 ```
 
 Do not use `--initialize-credentials` here: a complete live set already exists,
@@ -143,18 +201,46 @@ docker images --digests | grep -E '^nats\s+2-alpine'
 ```bash
 docker compose -f ~/projects/spark-signals/deploy/nats/compose.yml down
 ```
+Compose may warn that no resource exists when the legacy project was already
+removed. Treat container and port state as authoritative: continue only when
+the old container is absent and nothing is listening on `127.0.0.1:4222`.
 Confirm the old container (`nats-nats-1`) is gone and that no unrelated
 container was affected:
 ```bash
 docker ps --filter name=nats
+if ss -lnt | grep '127.0.0.1:4222'; then
+  echo "port 4222 is still occupied; stop and investigate"
+  exit 1
+fi
 ```
 
 ### 7. Start the new systemd-managed broker
 
 ```bash
 sudo systemctl start spark-signals-nats.service
-sudo systemctl status spark-signals-nats.service
+sudo systemctl status spark-signals-nats.service --no-pager -l
 ```
+
+If start fails, do not repeatedly retry. Read the launcher error without the
+systemd rate-limit noise:
+
+```bash
+journalctl -u spark-signals-nats.service --since '-10 minutes' --no-pager -o cat \
+  | grep 'nats-run: ERROR'
+```
+
+Correct operator state, then clear the start limit before one reviewed retry:
+
+```bash
+sudo systemctl reset-failed spark-signals-nats.service
+sudo systemctl start spark-signals-nats.service
+```
+
+On the `spark-885a` migration, a copied legacy `nats.env` lacked
+`SPARK_AGENT_PUBLISH_SUBJECT`; after adding it, the live agent revealed that
+its retained site was `home`. An ACL based on an assumed `default` site started
+the broker but correctly produced `Publish Violation` errors. Always derive the
+identity from the live process or observed subjects as described in step 3.
 
 ### 8. Restart the agent and OTEL bridge as required
 

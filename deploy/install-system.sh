@@ -450,7 +450,7 @@ validate_installed_secret_state() {
   # Refuse (do not warn over) unsafe operator secret state: symlinks, wrong
   # owner, or wrong mode. The installer never modifies these files, so an unsafe
   # state must stop the install for explicit operator action.
-  local path kind owner group mode want_group
+  local path kind owner group mode want_group want_mode rest spec
   for triple in \
     "$NATS_ENV:nats.env:root:0600" \
     "$AGENT_ENV:agent.env:$(client_group spark-signals-agent):0640" \
@@ -474,6 +474,75 @@ validate_installed_secret_state() {
     # Compare modes as octal integers so leading zeros do not matter (0600==600).
     [ "$((8#$mode))" = "$((8#$want_mode))" ] || die "$kind mode is $mode (expected $want_mode); refusing: $path"
   done
+
+  # A complete credential *file set* can still be semantically incomplete or
+  # inconsistent (for example, a legacy nats.env without the publish subject).
+  # Refuse that state before changing PROGRAM artifacts so cutover cannot fail
+  # only after the old broker has been stopped.
+  local key count value
+  for spec in \
+    "$NATS_ENV:SPARK_AGENT_PASSWORD" \
+    "$NATS_ENV:SPARK_BRIDGE_PASSWORD" \
+    "$NATS_ENV:SPARK_AGENT_PUBLISH_SUBJECT" \
+    "$AGENT_ENV:NATS_URL" \
+    "$AGENT_ENV:NATS_USER" \
+    "$AGENT_ENV:NATS_PASSWORD" \
+    "$BRIDGE_ENV:NATS_URL" \
+    "$BRIDGE_ENV:NATS_USER" \
+    "$BRIDGE_ENV:NATS_PASSWORD"; do
+    path=${spec%%:*}
+    key=${spec##*:}
+    count=$(awk -F= -v k="$key" '$0 !~ /^[[:space:]]*#/ && $1 == k { c++ } END { print c + 0 }' "$path")
+    [ "$count" -eq 1 ] ||
+      die "$(basename "$path") must define exactly one '$key' (found $count); refusing before installation."
+    value=$(awk -F= -v k="$key" '$0 !~ /^[[:space:]]*#/ && $1 == k { sub("^[^=]*=", ""); print; exit }' "$path")
+    [ -n "$value" ] ||
+      die "$(basename "$path") defines an empty '$key'; refusing before installation."
+  done
+
+  local broker_agent broker_bridge client_agent client_bridge publish_subject
+  local agent_user bridge_user site_count node_count site node expected_subject
+  broker_agent=$(awk -F= '$1=="SPARK_AGENT_PASSWORD"{sub("^[^=]*=", ""); print; exit}' "$NATS_ENV")
+  broker_bridge=$(awk -F= '$1=="SPARK_BRIDGE_PASSWORD"{sub("^[^=]*=", ""); print; exit}' "$NATS_ENV")
+  client_agent=$(awk -F= '$1=="NATS_PASSWORD"{sub("^[^=]*=", ""); print; exit}' "$AGENT_ENV")
+  client_bridge=$(awk -F= '$1=="NATS_PASSWORD"{sub("^[^=]*=", ""); print; exit}' "$BRIDGE_ENV")
+  agent_user=$(awk -F= '$1=="NATS_USER"{sub("^[^=]*=", ""); print; exit}' "$AGENT_ENV")
+  bridge_user=$(awk -F= '$1=="NATS_USER"{sub("^[^=]*=", ""); print; exit}' "$BRIDGE_ENV")
+  publish_subject=$(awk -F= '$1=="SPARK_AGENT_PUBLISH_SUBJECT"{sub("^[^=]*=", ""); print; exit}' "$NATS_ENV")
+
+  [ "$broker_agent" = "$client_agent" ] ||
+    die "agent credential differs between nats.env and agent.env; refusing before installation."
+  [ "$broker_bridge" = "$client_bridge" ] ||
+    die "bridge credential differs between nats.env and bridge.env; refusing before installation."
+  [ "$agent_user" = spark-agent ] ||
+    die "agent.env NATS_USER must be 'spark-agent'; refusing before installation."
+  [ "$bridge_user" = spark-bridge ] ||
+    die "bridge.env NATS_USER must be 'spark-bridge'; refusing before installation."
+  [[ "$publish_subject" =~ ^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*\.\>$ ]] ||
+    die "nats.env SPARK_AGENT_PUBLISH_SUBJECT is malformed; refusing before installation."
+
+  # If an explicit agent identity is present, require the complete pair and
+  # prove that the broker ACL matches it. If neither is present, the operator
+  # must still verify the running agent's effective defaults during migration.
+  site_count=$(awk -F= '$1=="SPARK_SITE"{c++} END {print c+0}' "$AGENT_ENV")
+  node_count=$(awk -F= '$1=="SPARK_NODE"{c++} END {print c+0}' "$AGENT_ENV")
+  if [ "$site_count" -ne 0 ] || [ "$node_count" -ne 0 ]; then
+    if [ "$site_count" -ne 1 ] || [ "$node_count" -ne 1 ]; then
+      die "agent.env must define exactly one SPARK_SITE and SPARK_NODE together; refusing before installation."
+    fi
+    site=$(awk -F= '$1=="SPARK_SITE"{sub("^[^=]*=", ""); print; exit}' "$AGENT_ENV")
+    node=$(awk -F= '$1=="SPARK_NODE"{sub("^[^=]*=", ""); print; exit}' "$AGENT_ENV")
+    if ! [[ "$site" =~ ^[A-Za-z0-9_-]+$ ]] ||
+       ! [[ "$node" =~ ^[A-Za-z0-9_-]+$ ]]; then
+      die "agent.env SPARK_SITE/SPARK_NODE contains an unsafe NATS subject component."
+    fi
+    expected_subject="spark.v1.$site.$node.>"
+    [ "$publish_subject" = "$expected_subject" ] ||
+      die "nats.env publish subject does not match agent.env SPARK_SITE/SPARK_NODE; refusing before installation."
+  fi
+
+  # Scrub captured credential values before returning.
+  value=""; broker_agent=""; broker_bridge=""; client_agent=""; client_bridge=""
 }
 
 # Validate operator state before installing or replacing any PROGRAM artifact.
