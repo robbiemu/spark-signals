@@ -1,0 +1,47 @@
+# spark-signals-nats.service — production NATS Core broker for Spark Signals.
+#
+# This unit is a system-level systemd service. It does NOT depend on a Git
+# checkout: it invokes the installed launcher under /usr/local/lib/spark-signals
+# and reads configuration and secrets exclusively from /etc/spark-signals.
+#
+# Docker runs the NATS process, but systemd is the authoritative supervisor.
+# The container is started with --restart=no (inside nats-run.sh via docker run
+# --rm) so Docker's restart policy never competes with systemd's Restart=.
+#
+# See docs/security-model.md and docs/operations.md for the lifecycle model.
+[Unit]
+Description=Spark Signals NATS Core broker (production)
+Documentation=file:///etc/spark-signals
+Wants=network-online.target
+After=network-online.target docker.service
+Requires=docker.service
+# Order the broker ahead of the clients that depend on it, but do NOT use
+# Requires= here: a hard requirement would tear down the clients whenever the
+# broker is deliberately restarted. Wants/After lets NATS application-level
+# reconnect carry clients through a short broker restart. Clients declare their
+# own Wants/After=spark-signals-nats.service.
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+# The launcher validates /etc/spark-signals state, refuses unsafe ownership,
+# permissions, symlinks, missing files, or partial credentials, and execs the
+# pinned, immutable NATS container as "spark-signals-nats". Secrets are loaded
+# by substituting secrets from /etc/spark-signals/nats.env into a rendered
+# copy of nats-server.conf kept under /run (never argv, never the inspect-
+# visible Environment array, never --env-file).
+ExecStart=/usr/local/lib/spark-signals/nats-run.sh
+# Graceful stop: docker stop sends SIGTERM to NATS. systemd then removes the
+# --rm container.
+ExecStop=/usr/bin/docker stop --time 15 spark-signals-nats
+Restart=on-failure
+RestartSec=5
+TimeoutStartSec=60
+TimeoutStopSec=30
+# NoNewPrivileges keeps the launcher from gaining privilege; the launcher itself
+# needs to call docker (root) to start the container and read root-only secrets.
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,7 +1,11 @@
 [Unit]
 Description=Spark Signals NATS to OTLP bridge
-After=network-online.target
-Wants=network-online.target
+Documentation=file:///etc/spark-signals
+# The bridge is a NATS subscriber; order it after the broker and pull the broker
+# in on start. Wants/After (not Requires=) lets NATS reconnect carry the bridge
+# through a short broker restart. See docs/operations.md.
+After=network-online.target spark-signals-nats.service
+Wants=network-online.target spark-signals-nats.service
 
 [Service]
 Type=simple

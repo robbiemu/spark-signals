@@ -10,11 +10,27 @@ cleanup() {
   kill "${bridge_pid:-}" "${mock_pid:-}" >/dev/null 2>&1 || true
   wait "${bridge_pid:-}" "${mock_pid:-}" >/dev/null 2>&1 || true
   rm -f "$requests" "$bridge_log"
+  [ -z "${bridge_env_tmp:-}" ] || rm -f -- "$bridge_env_tmp"
 }
 trap cleanup EXIT
 
+# Source the bridge environment. Prefer an explicit path (BRIDGE_ENV), then the
+# installed production file (read via sudo, never printed), so this test no
+# longer depends on deploy/runtime staging. The protected values are loaded
+# only into this test process; the endpoint is overridden below to a local mock.
+bridge_env="${BRIDGE_ENV:-/etc/spark-signals/bridge.env}"
+if [ ! -r "$bridge_env" ]; then
+  bridge_env_tmp=$(mktemp)
+  if ! sudo -n cat "${BRIDGE_ENV:-/etc/spark-signals/bridge.env}" 2>/dev/null | tee "$bridge_env_tmp" >/dev/null; then
+    printf 'cannot read %s (set BRIDGE_ENV or run with sudo)\n' "${BRIDGE_ENV:-/etc/spark-signals/bridge.env}" >&2
+    exit 1
+  fi
+  chmod 600 "$bridge_env_tmp"
+  bridge_env="$bridge_env_tmp"
+fi
 set -a
-. "$repo_root/deploy/runtime/bridge.env"
+# shellcheck disable=SC1090 # dynamic env path validated above
+. "$bridge_env"
 set +a
 
 start_mock() {

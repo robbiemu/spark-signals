@@ -131,11 +131,13 @@ RAM-intensive inference services.
   reconcile it so model switches, unloads, reloads, role additions, and endpoint
   changes take effect without restarting either service or parsing the
   inference system's internal operator files.
-- [ ] Establish a versioned release process with release criteria, protected
-  tags, release notes, checksummed Linux AArch64 bundles containing the binaries
-  and deployment assets, documented configuration migrations, and tested
-  upgrade and rollback paths. Replace commit-based operator installation with
-  release selection when that process is ready.
+- [x] Add semantic versions and release notes, a durable system installer,
+  documented configuration migration, isolated integration gates, and tested
+  credential-rotation rollback.
+- [ ] Complete the release process with explicit release criteria, protected
+  tags, and checksummed Linux AArch64 bundles containing the binaries and
+  deployment assets. Replace commit-based operator installation with release
+  selection when those artifacts are ready.
 - [ ] Define qualification and configuration contracts for additional OTLP
   target plugins by evaluating Grafana Cloud, Honeycomb, New Relic, and Datadog
   through the existing `standard` target. Require a demonstrated need such as

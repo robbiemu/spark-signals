@@ -105,7 +105,7 @@ If the sample contains Linux memory and CPU observations, the basic host collect
 
 In these filenames, `agent` refers to the `spark-agent` host-monitoring process. `agent.toml` contains structured monitoring configuration; `agent.env` contains settings passed through the process environment, such as the node identity and optional NATS connection settings.
 
-Use `deploy/runtime` to prepare this host's configuration. It is a Git-ignored staging directory in the checkout, so the host identity, endpoint settings, and environment-based credentials do not enter source history. During system installation, the installer copies `agent.toml`, `agent.env`, and the optional `bridge.env` into `/etc/spark-signals`; the services read those installed copies rather than the files in the checkout. Keep `deploy/runtime` for validation and future updates, and run the installer again after changing a staged file.
+For development and iteration, `deploy/runtime` is a Git-ignored staging directory in the checkout where the host identity, endpoint settings, and environment-based credentials can be prepared without entering source history. **It is development/test-only.** Production credentials live exclusively under `/etc/spark-signals` and are created by `install-system.sh --initialize-credentials`; production scripts never source `deploy/runtime`. See the [operations guide](operations.md) for the production credential workflow. The staging snippets below remain useful for local validation and for the development user services.
 
 Create it without overwriting anything that may already exist:
 
@@ -311,16 +311,24 @@ Everything so far has been source work, local configuration, and validation. The
 sudo ./deploy/install-system.sh "$PWD"
 ```
 
+The installer does not start or enable services, and it does not generate
+credentials. Initialize credentials and enable/start the services as described
+in the [operations guide](operations.md). For the full broker lifecycle,
+credential rotation, and migration from the Compose deployment, see
+[operations](operations.md) and
+[migration: Compose to systemd](migration-compose-to-systemd.md).
+
 The installer:
 
 - creates `spark-signals-agent` and `spark-signals-bridge` system accounts;
 - adds the agent account to available `video` and `render` groups;
 - copies both binaries to `/usr/local/bin`;
-- installs configuration beneath `/etc/spark-signals` and replaces the files in its managed hardware-capability and signal-policy directories;
-- installs the system units;
-- enables and restarts the agent;
-- validates and enables the bridge only when `deploy/runtime/bridge.env` exists;
-- otherwise disables the bridge service.
+- installs the fixed-purpose helpers under `/usr/local/lib/spark-signals`;
+- installs the `spark-signals-nats`, `spark-agent`, and `spark-otel-bridge` units under `/etc/systemd/system`;
+- installs configuration beneath `/etc/spark-signals` and replaces its managed `hardware-capabilities` and `signal-policies` directories;
+- seeds `agent.toml` from the example only if absent (never overwrites it);
+- **never** overwrites `nats.env`, `agent.env`, `bridge.env`, or the deployment-specific `agent.toml`;
+- **never** generates or rotates credentials, and **never** starts or restarts production services.
 
 The login account owns the source checkout but is not required by the running installation. No lingering user manager is needed.
 
@@ -393,23 +401,21 @@ Hardware capability profiles let the agent avoid repeatedly calling known-unsupp
 
 ## Update an existing installation
 
-Use this workflow when Spark Signals is already installed as a system service and you want to deploy a selected Git revision. The steps preserve host-specific files, verify or recover the staged configuration, rebuild and reinstall the binaries, and check the updated services. For a configuration-only change, edit the appropriate file in `deploy/runtime`, repeat its validation or preflight, and rerun the installer without changing Git revisions.
+Use this workflow when Spark Signals is already installed as a system service and you want to deploy a selected Git revision. Production operator state (credentials and the deployment-specific `agent.toml`) lives under `/etc/spark-signals`; the installer's `--replace` mode updates only repository-owned artifacts (binaries, helpers, service templates, the tracked `nats-server.conf`, and the hardware-capability/signal-policy defaults) and **never** overwrites operator state.
+
+`deploy/runtime` is a **development/test-only** staging directory. Production scripts never read it. Do not treat files under it as production state; if you previously staged configuration there, migrate it to `/etc/spark-signals` (see [operations](operations.md)) and stop relying on the checkout.
 
 > [!NOTE]
 > The examples below assume that terminal output may be retained by tools such as `script`, shell tracing, remote-session logging, CI, or a coding agent. They inspect paths, metadata, and environment key names without printing secret values. This is intentionally conservative even when a person is working directly at an unrecorded terminal.
 
 ### Select the source revision
 
-Git carries the program and safe examples. The ignored `deploy/runtime` directory holds the operator-managed staging copies of `agent.toml`, `agent.env`, and the optional `bridge.env`. The installer copies those files to `/etc/spark-signals`, and the system services read the installed copies from there. Preserve the staging copies because they are the input to future installations and updates.
-
-Do not overwrite runtime files with examples during an update. Avoid destructive source-cleaning commands—especially `git clean -x` or `git clean -fdx`—because they can remove ignored deployment files.
-
 For a repeatable deployment, select an exact commit SHA rather than installing an unrecorded branch tip. The following workflow fetches a trusted remote, refuses tracked local changes, verifies that the requested commit is present in that remote's history, and switches without a reset or forced checkout:
 
 ```bash
 set -euo pipefail
 
-cd ~/projects/spark-signals
+cd ~/projects/spark-signals-deploy
 
 test "$(uname -s)" = Linux
 test "$(uname -m)" = aarch64
@@ -421,7 +427,7 @@ if ! git diff --quiet || ! git diff --cached --quiet; then
   exit 1
 fi
 
-remote=origin
+remote=homelab
 requested_commit='<paste the full 40-character commit SHA here>'
 
 if ! [[ "$requested_commit" =~ ^[0-9a-fA-F]{40}$ ]]; then
@@ -448,81 +454,47 @@ git switch --detach --no-overwrite-ignore "$target_commit"
 test "$(git rev-parse HEAD)" = "$target_commit"
 ```
 
-`--no-overwrite-ignore` matters here: Git normally permits a checkout to overwrite an ignored file when the target commit contains the same path. With that option, `git switch` refuses the conflict instead, and the ignored runtime files remain in place.
+`--no-overwrite-ignore` matters: Git normally permits a checkout to overwrite an ignored file when the target commit contains the same path. With that option, `git switch` refuses the conflict instead, and ignored files remain in place.
 
-### Verify the staged configuration
+### Verify installed operator state
 
-Check only their presence and metadata; do not print their values:
+The source of truth for operator configuration and credentials is `/etc/spark-signals`, not the checkout. Check presence and metadata only; do not print secret values:
 
 ```bash
-for runtime_file in \
-  deploy/runtime/agent.toml \
-  deploy/runtime/agent.env; do
-  if test -L "$runtime_file" || ! test -f "$runtime_file"; then
-    printf 'Required runtime file is missing, not regular, or symlinked: %s\n' \
-      "$runtime_file" >&2
+for installed_file in \
+  /etc/spark-signals/agent.toml \
+  /etc/spark-signals/agent.env \
+  /etc/spark-signals/nats.env \
+  /etc/spark-signals/bridge.env; do
+  if test -L "$installed_file" || ! test -f "$installed_file"; then
+    printf 'Required installed file is missing, not regular, or symlinked: %s\n' \
+      "$installed_file" >&2
     exit 1
   fi
-  if ! git check-ignore -q "$runtime_file"; then
-    printf 'Runtime file is not ignored by Git: %s\n' "$runtime_file" >&2
-    exit 1
-  fi
-  stat -c '%n: type=%F mode=%a owner=%U:%G' "$runtime_file"
+  stat -c '%n: type=%F mode=%a owner=%U:%G' "$installed_file"
 done
-
-if test -e deploy/runtime/bridge.env || test -L deploy/runtime/bridge.env; then
-  if test -L deploy/runtime/bridge.env || ! test -f deploy/runtime/bridge.env; then
-    printf 'Bridge runtime environment is not a regular file.\n' >&2
-    exit 1
-  fi
-  if ! git check-ignore -q deploy/runtime/bridge.env; then
-    printf 'Bridge runtime environment is not ignored by Git.\n' >&2
-    exit 1
-  fi
-  stat -c '%n: type=%F mode=%a owner=%U:%G' deploy/runtime/bridge.env
-fi
 ```
+
+The expected modes are: `nats.env` `0600` root:root; `agent.env` `0640` root:spark-signals-agent; `bridge.env` `0640` root:spark-signals-bridge; `agent.toml` `0644` root:root. The installer **refuses** to proceed if any installed secret file is a symlink, has the wrong owner, or has the wrong mode.
 
 When diagnostics need to confirm environment shape, print key names only:
 
 ```bash
-for runtime_env in deploy/runtime/agent.env deploy/runtime/bridge.env; do
-  if test -L "$runtime_env"; then
-    printf 'Refusing to inspect a symlinked runtime file: %s\n' "$runtime_env" >&2
-    exit 1
-  fi
-  test -f "$runtime_env" || continue
-  printf '%s keys:\n' "$runtime_env"
+for installed_env in /etc/spark-signals/agent.env /etc/spark-signals/bridge.env; do
+  test -f "$installed_env" || continue
+  printf '%s keys:\n' "$installed_env"
   awk -F= '
     /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
     /^[A-Za-z_][A-Za-z0-9_]*=/ { print "  " $1 }
-  ' "$runtime_env"
+  ' "$installed_env"
 done
 ```
 
-If `agent.toml` is unexpectedly missing but the installed system still has the intended configuration, recover it without displaying it:
-
-```bash
-if test -L deploy/runtime/agent.toml || test -e deploy/runtime/agent.toml; then
-  printf 'Refusing to overwrite the existing agent.toml path.\n' >&2
-  exit 1
-fi
-
-sudo install \
-  -o "$(id -un)" \
-  -g "$(id -gn)" \
-  -m 600 \
-  /etc/spark-signals/agent.toml \
-  deploy/runtime/agent.toml
-```
-
-Do not replace a missing `agent.env` or `bridge.env` with an empty file merely to make the installer run. Recover protected settings through the operator's secret-management process or by deliberately restoring the installed copy to the trusted deployment account without printing it.
-
-Apply only configuration migrations documented for the selected revision. Do not guess renamed keys, copy authorization headers into environment files, or reconstruct endpoint and service names from memory.
+Do not replace a missing credential file with an empty file merely to make the installer run. Recover protected settings through the operator's secret-management process, or rebuild a **partial** set deliberately with `install-system.sh --reset-credentials` (which refuses a complete set and regenerates all three). See [operations](operations.md#recovery-from-partial-configuration).
 
 ### Rebuild and reinstall
 
-Now repeat the native checks, build the release binaries on this host, and run the bridge preflight when configured:
+Repeat the native checks and build the release binaries on this host:
 
 ```bash
 set -euo pipefail
@@ -531,22 +503,22 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo build --release --workspace
-bash -n deploy/*.sh
+bash -n deploy/*.sh deploy/lib/*.sh deploy/tests/*.sh
 git diff --check
 file target/release/spark-agent target/release/spark-otel-bridge
-
-if test -f deploy/runtime/bridge.env; then
-  sudo systemd-run --quiet --wait --collect --pipe \
-    --property=Type=oneshot \
-    --property=EnvironmentFile="$PWD/deploy/runtime/bridge.env" \
-    "$PWD/target/release/spark-otel-bridge" --validate-config
-fi
 ```
 
-An updated checkout can contain an updated installer, so review it again before installing the update:
+An updated checkout can contain an updated installer, so review it again before installing the update. Use `--replace` so repository-owned artifacts are updated; operator state under `/etc/spark-signals` is preserved:
 
 ```bash
-sudo ./deploy/install-system.sh "$PWD"
+sudo ./deploy/install-system.sh "$PWD" --replace
+```
+
+The installer does **not** start or restart production services. If you also want it to enable the units (it still will not start them), pass `--enable-services`. Starting the broker and clients is a separate reviewed step:
+
+```bash
+sudo systemctl start spark-signals-nats.service
+sudo systemctl restart spark-agent.service spark-otel-bridge.service
 ```
 
 ### Verify the updated installation
@@ -556,13 +528,16 @@ Afterward, repeat the service, journal, process-identity, host-validation, and d
 ```bash
 git rev-parse HEAD
 uname -srm
+systemctl is-enabled spark-signals-nats.service
+systemctl is-active  spark-signals-nats.service
 systemctl is-enabled spark-agent.service
-systemctl is-active spark-agent.service
+systemctl is-active  spark-agent.service
 systemctl is-enabled spark-otel-bridge.service || true
-systemctl is-active spark-otel-bridge.service || true
+systemctl is-active  spark-otel-bridge.service || true
 ```
 
-A completion note should distinguish what was actually observed from what was merely prepared. Record the deployed commit, architecture, runtime-file readiness by path or key name only, validation results, service state, and external telemetry acceptance when it was genuinely checked. Do not include secret values.
+A completion note should distinguish what was actually observed from what was merely prepared. Record the deployed commit, architecture, installed-file readiness by path or key name only, validation results, service state, and external telemetry acceptance when it was genuinely checked. Do not include secret values.
+
 
 ## Troubleshooting
 
@@ -586,7 +561,9 @@ Service activity alone is not end-to-end acceptance.
 
 ### The bridge is installed but disabled
 
-That is expected when `deploy/runtime/bridge.env` was absent during the most recent installer run. Create and preflight the protected file, then run the installer again.
+Confirm that `/etc/spark-signals/bridge.env` exists with owner
+`root:spark-signals-bridge` and mode `0640`, then enable and start the installed
+system unit explicitly. Production does not read `deploy/runtime/bridge.env`.
 
 ### A service cannot read a credential file
 

@@ -1,10 +1,28 @@
+# Docker Compose for Spark Signals NATS — DEVELOPMENT / TEST ONLY.
+#
+# This file is intentionally NOT used by production. The production NATS broker
+# is an installed systemd service (spark-signals-nats.service) launched by
+# /usr/local/lib/spark-signals/nats-run.sh, reading configuration and secrets
+# exclusively from /etc/spark-signals. See docs/operations.md and
+# docs/migration-compose-to-systemd.md.
+#
+# This Compose file exists only for isolated local development and integration
+# testing. To keep it from ever colliding with the production broker it:
+#   * uses a distinct container name (spark-signals-nats-dev);
+#   * uses a distinct host port (14222, loopback only);
+#   * must never be pointed at /etc/spark-signals.
+#
+# The env_file path below refers to a developer-local staging file created by
+# tests/devenv.sh (ephemeral credentials). Production scripts never source it.
 services:
   nats:
     image: nats:2-alpine
+    container_name: spark-signals-nats-dev
     command: ["--config", "/etc/nats/nats-server.conf"]
-    restart: unless-stopped
-    network_mode: host
+    restart: "no"
+    ports:
+      - "127.0.0.1:14222:4222"
     env_file:
-      - ../runtime/nats.env
+      - ./nats.env.dev
     volumes:
       - ./nats-server.conf:/etc/nats/nats-server.conf:ro
