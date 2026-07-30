@@ -38,6 +38,10 @@ unavailable log uses real OTEL attributes for the metric name, validated v1
 point attributes, measurement source and quality, error code, and node identity.
 Unsupported capability state is informational and deduplicated until the same
 capability is measured again; transient collection failures remain error logs.
+Routine `BASELINE_INITIALIZING` observations are retained as metric state but
+do not become OTEL warning logs. LLM availability incidents and recoveries use
+the explicit, deduplicated `MODEL_STATE_CHANGED` health event instead of a
+second generic `metric unavailable` log.
 Unknown point-attribute keys and unrecognized measurement sources are never
 copied into a log record.
 

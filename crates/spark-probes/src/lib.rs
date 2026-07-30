@@ -113,6 +113,16 @@ struct Endpoint {
     auth: Option<(HeaderName, HeaderValue)>,
 }
 
+#[derive(Debug, Deserialize)]
+struct ModelList {
+    data: Vec<ModelRecord>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ModelRecord {
+    id: String,
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Baseline {
     value: f64,
@@ -536,12 +546,16 @@ fn read_auth_header(path: &Path) -> Result<(HeaderName, HeaderValue)> {
 }
 
 async fn fetch_endpoint(endpoint: &Endpoint) -> Result<BTreeMap<String, f64>, &'static str> {
-    let path = if matches!(endpoint.config.backend, Backend::Openai) {
-        "/v1/models"
-    } else {
-        &endpoint.config.metrics_path
-    };
-    let url = format!("{}{}", endpoint.config.base_url.trim_end_matches('/'), path);
+    if matches!(endpoint.config.backend, Backend::Openai) {
+        validate_expected_model(endpoint).await?;
+        return Ok(BTreeMap::new());
+    }
+
+    let url = format!(
+        "{}{}",
+        endpoint.config.base_url.trim_end_matches('/'),
+        endpoint.config.metrics_path
+    );
     let mut request = endpoint.client.get(url);
     if let Some((name, value)) = &endpoint.auth {
         request = request.header(name, value);
@@ -550,11 +564,35 @@ async fn fetch_endpoint(endpoint: &Endpoint) -> Result<BTreeMap<String, f64>, &'
     if !response.status().is_success() {
         return Err("ENDPOINT_HTTP_ERROR");
     }
-    if matches!(endpoint.config.backend, Backend::Openai) {
-        return Ok(BTreeMap::new());
-    }
     let body = response.text().await.map_err(|_| "ENDPOINT_BODY_ERROR")?;
-    Ok(parse_prometheus(&body))
+    let metrics = parse_prometheus(&body);
+    if endpoint.config.served_model_id.is_some() {
+        validate_expected_model(endpoint).await?;
+    }
+    Ok(metrics)
+}
+
+async fn validate_expected_model(endpoint: &Endpoint) -> Result<(), &'static str> {
+    let url = format!(
+        "{}/v1/models",
+        endpoint.config.base_url.trim_end_matches('/')
+    );
+    let mut request = endpoint.client.get(url);
+    if let Some((name, value)) = &endpoint.auth {
+        request = request.header(name, value);
+    }
+    let response = request.send().await.map_err(|_| "MODEL_LIST_UNREACHABLE")?;
+    if !response.status().is_success() {
+        return Err("MODEL_LIST_HTTP_ERROR");
+    }
+    let body = response.text().await.map_err(|_| "MODEL_LIST_BODY_ERROR")?;
+    let models: ModelList = serde_json::from_str(&body).map_err(|_| "MODEL_LIST_BODY_ERROR")?;
+    if let Some(expected) = &endpoint.config.served_model_id
+        && !models.data.iter().any(|model| model.id == *expected)
+    {
+        return Err("EXPECTED_MODEL_NOT_SERVED");
+    }
+    Ok(())
 }
 
 fn resolved_names(config: &LlmEndpointConfig) -> MetricNames {
@@ -694,5 +732,24 @@ mod tests {
         let values = parse_u64_properties("low 1\nhigh 2\noom_kill 3\n");
         assert_eq!(values.get("high"), Some(&2));
         assert_eq!(values.get("oom_kill"), Some(&3));
+    }
+
+    #[test]
+    fn parses_openai_model_list_identity() {
+        let models: ModelList =
+            serde_json::from_str(r#"{"object":"list","data":[{"id":"ornith-9b-agentic-helper"}]}"#)
+                .unwrap();
+        assert!(
+            models
+                .data
+                .iter()
+                .any(|model| model.id == "ornith-9b-agentic-helper")
+        );
+        assert!(
+            !models
+                .data
+                .iter()
+                .any(|model| model.id == "qwen3.6-27b-agentic")
+        );
     }
 }

@@ -67,6 +67,11 @@ fn capability_key(point: &MetricPoint) -> UnavailableCapabilityKey {
 }
 
 fn convert(envelope: &Envelope, point: &MetricPoint) -> Option<UnavailableLog> {
+    if point.error_code.as_deref() == Some("BASELINE_INITIALIZING")
+        || point.name == "spark.llm.available"
+    {
+        return None;
+    }
     if !metric_name_allowed(&point.name)
         || !source_allowed(&point.source)
         || !safe_identifier(&envelope.node.site)
@@ -290,5 +295,27 @@ mod tests {
         point.error_code = Some("NVML_TIMEOUT".to_owned());
         let log = convert(&fixture_envelope(), &point).unwrap();
         assert_eq!(log.severity, OtelSeverity::Error);
+    }
+
+    #[test]
+    fn suppresses_routine_baseline_initialization() {
+        let mut point = unavailable_memory_clock();
+        point.quality = Quality::Stale;
+        point.error_code = Some("BASELINE_INITIALIZING".to_owned());
+        assert!(convert(&fixture_envelope(), &point).is_none());
+    }
+
+    #[test]
+    fn suppresses_generic_llm_availability_log() {
+        let point = MetricPoint::unavailable(
+            "spark.llm.available",
+            "1",
+            Quality::Error,
+            "http",
+            "EXPECTED_MODEL_NOT_SERVED",
+        )
+        .with_attribute("llm.endpoint.id", "helper")
+        .with_attribute("llm.model.id", "ornith-9b-agentic-helper");
+        assert!(convert(&fixture_envelope(), &point).is_none());
     }
 }

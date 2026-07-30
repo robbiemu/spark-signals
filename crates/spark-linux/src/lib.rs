@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use nix::sys::statvfs::{FsFlags, statvfs};
+use nix::sys::statvfs::statvfs;
 use nix::unistd::{SysconfVar, sysconf};
 use spark_schema::{MetricPoint, Quality};
 
@@ -737,12 +737,23 @@ fn collect_pressure(domain: &str, points: &mut Vec<MetricPoint>) {
 }
 
 fn collect_filesystem(points: &mut Vec<MetricPoint>) {
-    let mounts = fs::read_to_string("/proc/self/mountinfo").map_or_else(
-        |_| vec![("/".to_owned(), "unknown".to_owned(), "unknown".to_owned())],
-        |raw| parse_mountinfo(&raw),
-    );
-    for (mountpoint, filesystem, device) in mounts {
-        collect_one_filesystem(points, &mountpoint, &filesystem, &device);
+    // Read PID 1's mount table so service sandboxing such as
+    // ProtectSystem=strict does not masquerade as a host filesystem failure.
+    let mounts = fs::read_to_string("/proc/1/mountinfo")
+        .or_else(|_| fs::read_to_string("/proc/self/mountinfo"))
+        .map_or_else(
+            |_| {
+                vec![(
+                    "/".to_owned(),
+                    "unknown".to_owned(),
+                    "unknown".to_owned(),
+                    false,
+                )]
+            },
+            |raw| parse_mountinfo(&raw),
+        );
+    for (mountpoint, filesystem, device, read_only) in mounts {
+        collect_one_filesystem(points, &mountpoint, &filesystem, &device, read_only);
     }
 }
 
@@ -751,6 +762,7 @@ fn collect_one_filesystem(
     mountpoint: &str,
     filesystem: &str,
     device: &str,
+    read_only: bool,
 ) {
     let Ok(stats) = statvfs(mountpoint) else {
         return;
@@ -816,7 +828,7 @@ fn collect_one_filesystem(
     }
     points.push(attrs(gauge(
         "system.filesystem.read_only",
-        f64::from(stats.flags().contains(FsFlags::ST_RDONLY)),
+        f64::from(read_only),
         "1",
         Quality::Measured,
     )));
@@ -826,7 +838,7 @@ fn filesystem_count<T: Into<u64>>(value: T) -> u64 {
     value.into()
 }
 
-fn parse_mountinfo(raw: &str) -> Vec<(String, String, String)> {
+fn parse_mountinfo(raw: &str) -> Vec<(String, String, String, bool)> {
     let mut mounts = BTreeMap::new();
     for line in raw.lines() {
         let Some((before, after)) = line.split_once(" - ") else {
@@ -836,6 +848,10 @@ fn parse_mountinfo(raw: &str) -> Vec<(String, String, String)> {
         let Some(mountpoint) = prefix.nth(4) else {
             continue;
         };
+        let Some(mount_options) = prefix.next() else {
+            continue;
+        };
+        let read_only = mount_options.split(',').any(|option| option == "ro");
         let mut suffix = after.split_whitespace();
         let (Some(filesystem), Some(device)) = (suffix.next(), suffix.next()) else {
             continue;
@@ -845,12 +861,14 @@ fn parse_mountinfo(raw: &str) -> Vec<(String, String, String)> {
         }
         mounts.insert(
             decode_mount_field(mountpoint),
-            (filesystem.to_owned(), decode_mount_field(device)),
+            (filesystem.to_owned(), decode_mount_field(device), read_only),
         );
     }
     mounts
         .into_iter()
-        .map(|(mountpoint, (filesystem, device))| (mountpoint, filesystem, device))
+        .map(|(mountpoint, (filesystem, device, read_only))| {
+            (mountpoint, filesystem, device, read_only)
+        })
         .collect()
 }
 
@@ -1258,9 +1276,14 @@ mod tests {
     #[test]
     fn parses_physical_mounts_and_decodes_spaces() {
         let mounts = parse_mountinfo(
-            "36 25 259:2 / / rw - ext4 /dev/nvme0n1p2 rw\n37 25 0:4 / /proc rw - proc proc rw\n38 25 8:1 / /media/My\\040Disk rw - xfs /dev/sda1 rw\n39 25 7:1 / /snap/tool/1 ro - squashfs /dev/loop1 ro\n",
+            "36 25 259:2 / / rw - ext4 /dev/nvme0n1p2 rw\n37 25 0:4 / /proc rw - proc proc rw\n38 25 8:1 / /media/My\\040Disk ro - xfs /dev/sda1 ro\n39 25 7:1 / /snap/tool/1 ro - squashfs /dev/loop1 ro\n",
         );
         assert_eq!(mounts.len(), 2);
-        assert!(mounts.iter().any(|mount| mount.0 == "/media/My Disk"));
+        assert!(
+            mounts
+                .iter()
+                .any(|mount| mount.0 == "/media/My Disk" && mount.3)
+        );
+        assert!(mounts.iter().any(|mount| mount.0 == "/" && !mount.3));
     }
 }

@@ -322,6 +322,8 @@ fn event_domain(code: &str) -> &'static str {
         "nvidia"
     } else if code.starts_with("SERVICE_") {
         "service"
+    } else if code.starts_with("MODEL_") {
+        "model"
     } else if code.starts_with("NATS_") {
         "nats"
     } else {
@@ -350,6 +352,7 @@ mod tests {
     fn classifies_health_event_domains() {
         assert_eq!(event_domain("NVIDIA_XID"), "nvidia");
         assert_eq!(event_domain("SERVICE_STATE_CHANGED"), "service");
+        assert_eq!(event_domain("MODEL_STATE_CHANGED"), "model");
         assert_eq!(event_domain("NATS_RECONNECTED"), "nats");
         assert_eq!(event_domain("COLLECTOR_DEGRADED"), "agent");
     }
