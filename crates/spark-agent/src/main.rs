@@ -27,6 +27,12 @@ mod signal_policy;
 use discovery::DiscoveryTracker;
 use signal_policy::SignalEmitter;
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct LlmStateKey {
+    endpoint: String,
+    model: Option<String>,
+}
+
 #[derive(Parser)]
 #[command(about = "DGX Spark host telemetry agent")]
 struct Args {
@@ -255,6 +261,7 @@ async fn main() -> Result<()> {
     let mut llm = LlmProbe::new(config.llm.clone())?;
     let mut services = ServiceProbe::default();
     let mut service_states = HashMap::<String, bool>::new();
+    let mut llm_states = HashMap::<LlmStateKey, bool>::new();
     let mut system_health_states = HashMap::<String, u8>::new();
     let mut collector_had_errors = false;
     let mut collector_ages = CollectorAges::new();
@@ -611,11 +618,8 @@ async fn main() -> Result<()> {
                     && let Some(unit) = point.attributes.get("systemd.unit")
                 {
                     let active = value > 0.5;
-                    if let Some(previous) = service_states
-                        .insert(unit.clone(), active)
-                        .filter(|old| *old != active)
-                    {
-                        let _ = previous;
+                    let previous = service_states.insert(unit.clone(), active);
+                    if service_transition_should_emit(previous, active) {
                         let mut attributes = BTreeMap::new();
                         attributes.insert("systemd.unit".to_owned(), unit.clone());
                         send_event(
@@ -669,6 +673,39 @@ async fn main() -> Result<()> {
             )?;
             let llm_started = Instant::now();
             let mut llm_points = llm.collect().await;
+            for point in &llm_points {
+                if let Some((key, ready, attributes)) = llm_transition(point)
+                    && llm_states.insert(key, ready) != Some(ready)
+                {
+                    send_event(
+                        &event_sender,
+                        &dropped_events,
+                        &args.site,
+                        &node_id,
+                        factory.build(
+                            Signal::HealthEvent {
+                                severity: if ready {
+                                    Severity::Info
+                                } else {
+                                    Severity::Error
+                                },
+                                code: "MODEL_STATE_CHANGED".to_owned(),
+                                message: if ready {
+                                    "expected model became ready"
+                                } else {
+                                    "expected model became unavailable"
+                                }
+                                .to_owned(),
+                                attributes,
+                            },
+                            Duration::ZERO,
+                            Duration::from_mins(1),
+                        ),
+                        print_stdout,
+                        publish_events,
+                    )?;
+                }
+            }
             let llm_age = collector_ages.observe("llm", &llm_points);
             llm_points.push(llm_age);
             if let Some(tracker) = &mut discovery {
@@ -1060,6 +1097,30 @@ fn read_trimmed(path: &str) -> Result<String> {
         .to_owned())
 }
 
+fn service_transition_should_emit(previous: Option<bool>, active: bool) -> bool {
+    previous != Some(active) && (previous.is_some() || !active)
+}
+
+fn llm_transition(point: &MetricPoint) -> Option<(LlmStateKey, bool, BTreeMap<String, String>)> {
+    if point.name != "spark.llm.available" {
+        return None;
+    }
+    let endpoint = point.attributes.get("llm.endpoint.id")?.clone();
+    let model = point.attributes.get("llm.model.id").cloned();
+    let ready = point.value.is_some_and(|value| value > 0.5);
+    let mut attributes = BTreeMap::new();
+    for key in ["llm.endpoint.id", "llm.backend", "llm.model.id"] {
+        if let Some(value) = point.attributes.get(key) {
+            attributes.insert(key.to_owned(), value.clone());
+        }
+    }
+    attributes.insert(
+        "state".to_owned(),
+        if ready { "ready" } else { "unavailable" }.to_owned(),
+    );
+    Some((LlmStateKey { endpoint, model }, ready, attributes))
+}
+
 fn parse_duration(value: &str) -> Result<Duration, String> {
     let split = value
         .find(|character: char| !character.is_ascii_digit())
@@ -1162,5 +1223,27 @@ mod tests {
         assert_eq!(parse_duration("12h"), Ok(Duration::from_hours(12)));
         assert!(parse_duration("0s").is_err());
         assert!(parse_duration("1day").is_err());
+    }
+
+    #[test]
+    fn service_state_reports_initial_down_and_later_transitions() {
+        assert!(service_transition_should_emit(None, false));
+        assert!(!service_transition_should_emit(None, true));
+        assert!(!service_transition_should_emit(Some(false), false));
+        assert!(service_transition_should_emit(Some(false), true));
+        assert!(service_transition_should_emit(Some(true), false));
+    }
+
+    #[test]
+    fn llm_state_uses_expected_model_identity() {
+        let point = MetricPoint::gauge("spark.llm.available", 1.0, "1", Quality::Measured, "http")
+            .with_attribute("llm.endpoint.id", "helper")
+            .with_attribute("llm.backend", "sglang")
+            .with_attribute("llm.model.id", "ornith-9b-agentic-helper");
+        let (key, ready, attributes) = llm_transition(&point).unwrap();
+        assert!(ready);
+        assert_eq!(key.endpoint, "helper");
+        assert_eq!(key.model.as_deref(), Some("ornith-9b-agentic-helper"));
+        assert_eq!(attributes.get("state").map(String::as_str), Some("ready"));
     }
 }

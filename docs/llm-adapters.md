@@ -18,7 +18,9 @@ or HTTPS `base_url`. Optional fields are:
 - `metrics_path` (default `/metrics`)
 - `auth_header_file`, whose entire content is one `Name: value` header
 - `tls_ca_file`, a PEM CA certificate for a private HTTPS endpoint
-- `served_model_id`, an explicitly configured public identifier (never a path)
+- `served_model_id`, an explicitly configured public identifier (never a path).
+  When present, the SGLang and OpenAI-compatible adapters validate it against
+  authenticated `/v1/models`; a successful metrics response alone is not ready.
 - `context_capacity`, the configured context capacity in tokens
 - `[llm.metric_names]` overrides for `running`, `queued`, `input_tokens`,
   `output_tokens`, and `generation_rate`
@@ -37,3 +39,9 @@ All endpoints use a three-second timeout and are sampled on the agent's medium
 cadence. A failed endpoint never blocks Linux or NVIDIA collection.
 Each endpoint also reports collection-error state and time since its last
 successful response.
+
+The agent emits `MODEL_STATE_CHANGED` once for the first observed ready or
+unavailable state and once for each later transition. Repeated unchanged
+unavailable observations remain suppressed. `SERVICE_STATE_CHANGED(active)`
+may precede model readiness and should be interpreted as loading having begun,
+not as proof that the expected model is served.

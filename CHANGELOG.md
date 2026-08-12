@@ -10,6 +10,21 @@ at a public library API. A minor release adds installation capability in a
 backwards-compatible way; operators of a prior install are not forced to change
 existing credentials or paths to upgrade.
 
+## [Unreleased]
+
+### Fixed
+- Expected LLM identities are now validated through `/v1/models` when
+  `served_model_id` is configured. Model readiness emits one
+  `MODEL_STATE_CHANGED` event for the initial state and each later transition,
+  while the earlier systemd active event remains a loading signal.
+- Routine `BASELINE_INITIALIZING` observations no longer become OTEL warning
+  logs, and generic LLM-unavailable logs are suppressed in favor of the
+  explicit model state transition.
+- An initially inactive configured systemd service now emits one down event
+  instead of silently establishing an inactive baseline.
+- Filesystem read-only health now uses PID 1's host mount table, preventing
+  `ProtectSystem=strict` from being misreported as a host filesystem failure.
+
 ## [0.2.0] — 2026-07-26
 
 ### Added (post-review hardening)

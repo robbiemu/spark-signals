@@ -2043,6 +2043,7 @@ dependencies = [
  "anyhow",
  "reqwest",
  "serde",
+ "serde_json",
  "spark-schema",
  "toml",
 ]
